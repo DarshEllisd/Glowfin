@@ -38,8 +38,16 @@ def repo(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def other_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make git act as if another user owns every repository."""
+def other_owner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Make git act as if another user owns every repository.
+
+    The machine's own git settings are ignored: GitHub's runners set ``safe.directory = *``,
+    which makes git trust every folder.
+    """
+    empty = tmp_path / "empty.gitconfig"
+    empty.touch()
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 
 
