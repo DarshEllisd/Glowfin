@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -66,6 +67,16 @@ def test_the_report_shows_the_fix(repo: Path, other_owner: None) -> None:
     assert result.exit_code == 0
     assert FIX in result.stdout
     assert "Not a git checkout" not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows shells don't read single quotes")
+def test_the_fix_can_be_pasted_when_the_folder_name_has_a_dollar(
+    repo: Path, other_owner: None
+) -> None:
+    root = repo.rename(repo.with_name("my$HOME"))
+    result = _drift(root, "--ci")
+    assert result.exit_code == 1
+    assert f"{FIX} '{root.as_posix()}'" in result.stderr  # the shell expands $ in double quotes
 
 
 def test_a_plain_folder_still_passes_ci(tmp_path: Path) -> None:

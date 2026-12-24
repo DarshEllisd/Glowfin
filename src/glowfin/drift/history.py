@@ -40,6 +40,7 @@ from pathlib import Path
 
 from glowfin.drift.docset import is_doc_path
 from glowfin.utils.logger import get_logger
+from glowfin.utils.shell import shell_quote
 
 logger = get_logger("drift.history")
 
@@ -266,7 +267,7 @@ class History:
         return (
             "Git doesn't trust this folder because another user owns it, so its history wasn't "
             "checked. If you trust it, run: "
-            f'`git config --global --add safe.directory "{self.root.as_posix()}"`'
+            f"`git config --global --add safe.directory {shell_quote(self.root.as_posix())}`"
         )
 
     def _cat_blobs(self, shas: list[str]) -> Iterator[tuple[str, bytes]]:
