@@ -106,14 +106,18 @@ def test_which_removed_names_the_change_caused() -> None:
     assert not caused("earlier")  # before the change, which edits the file too
 
 
-def test_a_link_or_glob_is_judged_by_its_target(repo: Path) -> None:
-    change = changes_since(repo, "base")
-    link = {"mention": "link", "target": "docs/gone.md", "commit": None}
-    glob = {"mention": "glob", "target": "lib/**"}
-    assert not change.caused(_finding(kind="reference", subject="gone.md", evidence=link))
-    assert not change.caused(_finding(kind="reference", subject="lib/**", evidence=glob))
-    link["target"] = "src/x.py"
-    assert change.caused(_finding(kind="reference", subject="../src/x.py", evidence=link))
+def test_a_link_is_judged_by_its_commit_or_target_and_a_glob_by_its_target() -> None:
+    change = Change(files=frozenset({"src/x.py"}), commits=frozenset({"own"}))
+
+    def caused(**evidence: str | None) -> bool:
+        return change.caused(_finding(kind="reference", subject="x", evidence=evidence))
+
+    assert caused(mention="link", target="docs/gone", commit="own")
+    assert caused(mention="link", target="docs/gone", commit=None)  # not committed yet
+    assert not caused(mention="link", target="docs/gone", commit="earlier")
+    assert caused(mention="link", target="src/x.py", commit="earlier")
+    assert not caused(mention="glob", target="lib/**")  # no commit is known for a glob
+    assert caused(mention="glob", target="src/x.py")
 
 
 def test_unknown_ref_is_a_clear_error(repo: Path) -> None:
@@ -298,6 +302,43 @@ def test_a_name_removed_while_resolving_a_conflict_is_reported_from_the_merge_co
     _git(branches, "checkout", "-q", "--detach", "main")
     _git(branches, "merge", "-q", "--no-ff", "--no-edit", "pr")
     assert _reported(branches, "main") == ["load_settings()"]
+
+
+@pytest.fixture
+def linked(project: Path) -> Path:
+    """``main`` and ``pr``, whose docs link to a page without its extension, and to a folder."""
+    files = {
+        "docs/nav.yml": "- index\n- guides/setup\n",
+        "docs/index.md": "Read [setup](guides/setup) first.\n",
+        "docs/guides/setup.md": "# Setup\n",
+        "README.md": "The scripts are in [tools](tools/).\n",
+        "tools/build.py": "print(1)\n",
+    }
+    _commit(project, "one", files)
+    _git(project, "branch", "pr")
+    return project
+
+
+def _delete_linked(root: Path) -> None:
+    _git(root, "rm", "-q", "docs/guides/setup.md", "tools/build.py")
+    _commit(root, "delete the page and the folder", {"docs/nav.yml": "- index\n"})
+
+
+def test_links_to_a_page_and_a_folder_the_pull_request_deleted_are_reported(linked: Path) -> None:
+    _git(linked, "checkout", "-q", "pr")
+    _delete_linked(linked)
+    assert sorted(_reported(linked, "main")) == ["guides/setup", "tools/"]
+
+
+def test_links_that_main_broke_are_not_blamed_on_a_pull_request_that_merged_main(
+    linked: Path,
+) -> None:
+    _delete_linked(linked)
+    _git(linked, "checkout", "-q", "pr")
+    _commit(linked, "the pull request's own work", {"other.py": "X = 1\n"})
+    _git(linked, "merge", "-q", "--no-edit", "main")
+    assert sorted(_reported(linked, None)) == ["guides/setup", "tools/"]
+    assert _reported(linked, "main") == []
 
 
 def test_a_name_whose_file_was_moved_and_then_deleted_is_reported(branches: Path) -> None:

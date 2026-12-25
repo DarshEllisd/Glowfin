@@ -6,8 +6,8 @@ statements cost nothing), and the report keeps the findings the change is respon
 
 * in a documentation file the change edited;
 * pointing at code the change edited;
-* a stale reference whose name (or file) one of its commits removed. A merge that only brings in
-  the base branch isn't one of them: what it removed, the base branch removed;
+* a stale reference or broken link whose name, file or heading one of its commits removed. A merge
+  that only brings in the base branch isn't one of them: what it removed, the base branch removed;
 * a broken link whose target (a file, or the page whose heading went) the change touched.
 
 ``previous-release`` stands for the newest tag before ``HEAD`` (the release before the one at
@@ -50,11 +50,11 @@ class Change:
         return finding.kind == "reference" and self._removed(finding)
 
     def _removed(self, finding: DriftFinding) -> bool:
-        """Whether the change removed the name or path that a stale reference is about."""
+        """Whether the change removed the name, file or heading that a finding is about."""
         evidence = finding.evidence or {}
-        if "before" not in evidence:  # a link or a glob: only its target counts
+        if "commit" not in evidence:  # a glob: only its target counts
             return False
-        commit = evidence.get("commit")  # None: removed in uncommitted changes
+        commit = evidence["commit"]  # None: removed in uncommitted changes
         return commit is None or commit in self.commits
 
 
