@@ -115,6 +115,15 @@ def _inside(parts: tuple[str, ...], *folder: str) -> bool:
     return any(parts[i : i + n] == folder for i in range(len(parts) - n + 1))
 
 
+def is_copilot_instructions(path: str) -> bool:
+    """Copilot's path-specific instructions: ``*.instructions.md`` under ``.github/instructions/``.
+    Nested ``.github`` folders count too, since Copilot CLI reads them."""
+    pure = PurePosixPath(path)
+    return pure.name.endswith(".instructions.md") and _inside(
+        pure.parts[:-1], ".github", "instructions"
+    )
+
+
 def is_windsurf_rule(path: str) -> bool:
     """A Windsurf rule: a ``.md`` file in a ``.windsurf/rules/`` folder, at any depth."""
     pure = PurePosixPath(path)
@@ -123,11 +132,13 @@ def is_windsurf_rule(path: str) -> bool:
 
 def is_agent_file(path: str) -> bool:
     """Instructions for AI coding agents: ``AGENTS.md``, ``CLAUDE.md``, ``GEMINI.md``,
-    ``.github/copilot-instructions.md``, ``.cursor/rules/*.md`` and ``*.mdc``,
-    ``.windsurf/rules/*.md``, ``.windsurfrules`` and ``.clinerules`` (a file, or a folder of rule
-    files)."""
+    ``.github/copilot-instructions.md``, ``.github/instructions/**/*.instructions.md``,
+    ``.cursor/rules/*.md`` and ``*.mdc``, ``.windsurf/rules/*.md``, ``.windsurfrules`` and
+    ``.clinerules`` (a file, or a folder of rule files)."""
     pure = PurePosixPath(path)
     if pure.name in _AGENT_FILE_NAMES or path == _COPILOT_INSTRUCTIONS or is_windsurf_rule(path):
+        return True
+    if is_copilot_instructions(path):
         return True
     folders = pure.parts[:-1]
     suffix = pure.suffix.lower()
@@ -344,6 +355,9 @@ def classify(
     pure = PurePosixPath(path)
     dirs = [d.lower() for d in pure.parts[:-1]]
     stem = pure.stem.lower()
+    if is_copilot_instructions(path):
+        # Subfolders here are topics (`testing/`, `design/`), not kinds of document.
+        dirs = dirs[: dirs.index(".github")]
 
     for d in dirs:
         if d in _VENDORED_DIRS:
