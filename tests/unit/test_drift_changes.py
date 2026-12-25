@@ -62,16 +62,21 @@ def _head(root: Path) -> str:
 def test_changes_include_edits_new_files_and_commits(repo: Path) -> None:
     change = changes_since(repo, "base")
     assert change.files == {"src/x.py", "docs/b.md"}
-    assert change.commits == change.merges == set()  # nothing committed yet
+    assert change.commits == set()  # nothing committed yet
     _git(repo, "checkout", "-q", "-b", "topic")
     _git(repo, "commit", "-qam", "rename")
-    own = _head(repo)
-    change = changes_since(repo, "base")
-    assert (change.commits, change.merges) == ({own}, set())
+    assert changes_since(repo, "base").commits == {_head(repo)}
     _git(repo, "checkout", "-q", "--detach", "base")
     _git(repo, "merge", "-q", "--no-ff", "--no-edit", "topic")
-    change = changes_since(repo, "base")
-    assert (change.commits, change.merges) == (set(), {_head(repo)})  # the first-parent history
+    assert changes_since(repo, "base").commits == {_head(repo)}  # the first-parent history
+
+
+def test_a_change_that_starts_a_history_of_its_own(repo: Path) -> None:
+    _git(repo, "checkout", "-q", "--orphan", "import")
+    _git(repo, "commit", "-qam", "a first commit, without a parent")
+    first = _head(repo)
+    _git(repo, "merge", "-q", "--no-edit", "--allow-unrelated-histories", "-s", "ours", "base")
+    assert changes_since(repo, "base").commits == {first}  # the merge only brings in the base
 
 
 def test_changes_include_files_with_spaces_in_their_name(repo: Path) -> None:
@@ -89,21 +94,16 @@ def test_which_findings_the_change_caused(repo: Path) -> None:
 
 
 def test_which_removed_names_the_change_caused() -> None:
-    change = Change(
-        files=frozenset({"src/x.py"}), commits=frozenset({"own"}), merges=frozenset({"merge"})
-    )
+    change = Change(files=frozenset({"src/x.py"}), commits=frozenset({"own"}))
 
-    def caused(commit: str | None, file: str) -> bool:
-        before = [[file, 1, "def old_name():"]]
+    def caused(commit: str | None) -> bool:
+        before = [["src/x.py", 1, "def old_name():"]]
         evidence = {"mention": "identifier", "commit": commit, "before": before}
         return change.caused(_finding(kind="reference", subject="old_name()", evidence=evidence))
 
-    assert caused("own", "src/x.py")
-    assert caused("own", "src/moved.py")  # the change moved the file, then deleted it
-    assert caused(None, "src/x.py")  # not committed yet
-    assert caused("merge", "src/x.py")
-    assert not caused("merge", "src/y.py")  # the base branch removed it
-    assert not caused("earlier", "src/x.py")  # before the change, which edits the file too
+    assert caused("own")
+    assert caused(None)  # not committed yet
+    assert not caused("earlier")  # before the change, which edits the file too
 
 
 def test_a_link_or_glob_is_judged_by_its_target(repo: Path) -> None:
@@ -246,6 +246,33 @@ def test_what_main_removed_is_not_blamed_on_a_pull_request_that_merged_main(
     # Seen from the branch, the merge commit removed both.
     assert sorted(_reported(branches, None)) == ["load_settings()", "tools/old_script.py"]
     assert _reported(branches, "main") == []
+
+
+def test_what_main_removed_is_not_blamed_on_a_pull_request_that_edits_the_same_file(
+    project: Path,
+) -> None:
+    rest = "".join(f"X{i} = {i}\n" for i in range(20))  # keeps the two edits from conflicting
+    old, new = SETTINGS["settings.py"] + rest, RENAMED["settings.py"] + rest
+    _commit(project, "one", {"README.md": "Call `load_settings()` first.\n", "settings.py": old})
+    _git(project, "checkout", "-q", "-b", "pr")
+    _commit(project, "the pull request's own work", {"settings.py": old + "TIMEOUT = 30\n"})
+    _git(project, "checkout", "-q", "main")
+    _commit(project, "rename the function", {"settings.py": new})
+    _git(project, "checkout", "-q", "pr")
+    _git(project, "merge", "-q", "--no-edit", "main")
+    assert _reported(project, None) == ["load_settings()"]
+    assert _reported(project, "main") == []
+
+
+def test_a_name_edited_and_then_removed_by_a_merge_is_reported(branches: Path) -> None:
+    """Between releases, ``main`` changes a function, then merges a branch that renames it."""
+    _git(branches, "tag", "v1.0.0")
+    _commit(branches, "edit", {"settings.py": "def load_settings(path, env):\n    return path\n"})
+    _git(branches, "checkout", "-q", "-b", "topic")
+    _commit(branches, "rename", RENAMED)
+    _git(branches, "checkout", "-q", "main")
+    _git(branches, "merge", "-q", "--no-ff", "--no-edit", "topic")
+    assert _reported(branches, "v1.0.0") == ["load_settings()"]
 
 
 def test_what_a_pull_request_removed_is_reported_from_its_merge_commit(branches: Path) -> None:

@@ -6,9 +6,8 @@ statements cost nothing), and the report keeps the findings the change is respon
 
 * in a documentation file the change edited;
 * pointing at code the change edited;
-* a stale reference whose name (or file) the change removed: in one of its own commits, or in a
-  merge, if a file it was in differs from the base (a merge of the base branch into the change
-  also brings in what the base branch removed);
+* a stale reference whose name (or file) one of its commits removed. A merge that only brings in
+  the base branch isn't one of them: what it removed, the base branch removed;
 * a broken link whose target (a file, or the page whose heading went) the change touched.
 
 ``previous-release`` stands for the newest tag before ``HEAD`` (the release before the one at
@@ -17,7 +16,6 @@ statements cost nothing), and the report keeps the findings the change is respon
 
 from __future__ import annotations
 
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,9 +36,8 @@ class ChangeError(ValueError):
 class Change:
     files: frozenset[str]
     # Full shas on the first-parent history from the base (not included) to HEAD, which is where
-    # drift.history looks for the commit that removed a name.
+    # drift.history looks for the commit that removed a name. Merges of the base are left out.
     commits: frozenset[str]
-    merges: frozenset[str]
 
     def caused(self, finding: DriftFinding) -> bool:
         if finding.doc_file in self.files:
@@ -58,14 +55,7 @@ class Change:
         if "before" not in evidence:  # a link or a glob: only its target counts
             return False
         commit = evidence.get("commit")  # None: removed in uncommitted changes
-        if commit is None or commit in self.commits:
-            return True
-        if commit not in self.merges:
-            return False
-        if evidence.get("mention") == "path":  # has no lines from before: compare the path itself
-            gone = re.sub(r"^(\.{1,2}/)+", "", finding.subject or "").strip("/")
-            return any(f"/{gone}/" in f"/{file}/" for file in self.files)
-        return any(file in self.files for file, _, _ in evidence["before"])
+        return commit is None or commit in self.commits
 
 
 def changes_since(root: str | Path, ref: str) -> Change:
@@ -96,9 +86,11 @@ def changes_since(root: str | Path, ref: str) -> Change:
     # name counts as touched.
     files = set(git("diff", "--name-only", "--no-renames", "-z", base).split("\0"))
     files |= set(git("ls-files", "--others", "--exclude-standard", "-z").split("\0"))
-    history = ("rev-list", "--first-parent", f"{base}..HEAD")
-    return Change(
-        frozenset(files - {""}),
-        commits=frozenset(git(*history, "--no-merges").split()),
-        merges=frozenset(git(*history, "--merges").split()),
-    )
+    new = set(git("rev-list", f"{base}..HEAD").split())
+    commits = set()
+    for line in git("rev-list", "--first-parent", "--parents", f"{base}..HEAD").splitlines():
+        commit, *parents = line.split()
+        merged = parents[1:]
+        if not merged or new.intersection(merged):  # else it only merges what the base has
+            commits.add(commit)
+    return Change(frozenset(files - {""}), frozenset(commits))
