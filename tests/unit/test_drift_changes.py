@@ -285,6 +285,21 @@ def test_what_a_pull_request_removed_is_reported_from_its_merge_commit(branches:
     assert sorted(_reported(branches, "main")) == ["load_settings()", "tools/old_script.py"]
 
 
+def test_a_name_removed_while_resolving_a_conflict_is_reported_from_the_merge_commit(
+    branches: Path,
+) -> None:
+    """The pull request merges ``main``, both edited the function, and the resolution renames it."""
+    _commit(branches, "main", {"settings.py": "def load_settings(path, debug):\n    return path\n"})
+    _git(branches, "checkout", "-q", "pr")
+    _commit(branches, "pr", {"settings.py": "def load_settings(path, env):\n    return path\n"})
+    with pytest.raises(subprocess.CalledProcessError):  # a conflict
+        _git(branches, "merge", "-q", "--no-edit", "main")
+    _commit(branches, "merge main, renaming the function", RENAMED)
+    _git(branches, "checkout", "-q", "--detach", "main")
+    _git(branches, "merge", "-q", "--no-ff", "--no-edit", "pr")
+    assert _reported(branches, "main") == ["load_settings()"]
+
+
 def test_a_name_whose_file_was_moved_and_then_deleted_is_reported(branches: Path) -> None:
     _git(branches, "checkout", "-q", "pr")
     _git(branches, "mv", "settings.py", "config.py")
