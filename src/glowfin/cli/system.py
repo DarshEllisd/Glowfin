@@ -28,11 +28,13 @@ def serve(
     """Start the web app and API (http://127.0.0.1:8000 by default)."""
     import uvicorn
 
+    from glowfin import background
     from glowfin.api.security import is_loopback
     from glowfin.config import get_config, ignored_access, refused_token
     from glowfin.server import create_app
     from glowfin.utils.logger import configure_logging
 
+    in_background = background.ID_VAR in os.environ
     config = get_config()
     configure_logging(config.log_level, force=True)
     refused = refused_token(config)
@@ -49,7 +51,79 @@ def serve(
         )
     _common.ensure_models()
     _common.preload_models()  # so the first question doesn't wait for model loading
-    uvicorn.run(create_app(config, bind_host=host), host=host, port=port)
+    instance = background.Instance(config.data_dir, host, port)
+    try:
+        managed = instance.acquire()
+    except OSError:  # a read-only data folder: the app works, `glowfin stop` doesn't
+        managed = False
+    if in_background and not managed:
+        raise typer.Exit(background.ALREADY_RUNNING)
+    try:
+        uvicorn.run(
+            create_app(config, bind_host=host, instance=instance if managed else None),
+            host=host,
+            port=port,
+            # Request lines would put the token of `/?token=...` in the log.
+            access_log=not in_background,
+            timeout_graceful_shutdown=background.CLOSE_REQUESTS if managed else None,
+        )
+    finally:
+        if managed:
+            instance.release()
+
+
+@app.command(rich_help_panel=SETUP)
+def start(
+    host: str = typer.Option("127.0.0.1", "--host", help="Address to listen on."),
+    port: int = typer.Option(8000, "--port", "-p", help="Port to listen on."),
+) -> None:
+    """Start the web app in the background (stop it with glowfin stop)."""
+    from glowfin import background
+    from glowfin.config import get_config, refused_token
+
+    config = get_config()
+    refused = refused_token(config)
+    if refused is not None:
+        err.print(f"[red]{escape(refused)}[/red]", soft_wrap=True)
+        raise typer.Exit(2)
+    data = config.data_dir
+    try:
+        state = background.find(data)
+        if state is not None:
+            console.print(f"Glowfin is already running at {background.url(state)}")
+            return
+        _common.ensure_models()  # here, where the download can be seen
+        state = background.launch(data, host, port)
+    except RuntimeError as exc:
+        err.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    if state is None:
+        log = background.log_path(data)
+        err.print(f"[red]Glowfin didn't start.[/red] The end of {escape(display_path(log))}:")
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()[-8:]
+        err.print(escape("\n".join(lines)), soft_wrap=True)
+        raise typer.Exit(1)
+    console.print(f"Glowfin is running at {background.url(state)}. Stop it with: glowfin stop")
+
+
+@app.command(rich_help_panel=SETUP)
+def stop() -> None:
+    """Stop the web app, started with glowfin start or glowfin serve."""
+    from glowfin import background
+    from glowfin.config import get_config
+
+    data = get_config().data_dir
+    try:
+        state = background.find(data)
+    except RuntimeError as exc:
+        err.print(f"[red]{escape(str(exc))}[/red]")
+        raise typer.Exit(1) from None
+    if state is None:
+        console.print("Glowfin isn't running.")
+        return
+    if background.stop(data, state) == "killed":
+        err.print("[yellow]Glowfin didn't close in time, so it was ended.[/yellow]")
+    console.print("Glowfin stopped.")
 
 
 app.command(rich_help_panel=SETUP)(doctor)

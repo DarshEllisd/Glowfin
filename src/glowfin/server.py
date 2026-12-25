@@ -14,10 +14,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from glowfin import __version__
 from glowfin.api import ask, code, conversations, drift, explore, repos, settings
@@ -29,6 +30,8 @@ from glowfin.storage.paths import data_fingerprint
 if TYPE_CHECKING:
     from typing import Any
 
+    from glowfin.background import Instance
+
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -36,6 +39,7 @@ def create_app(
     config: Config | None = None,
     state: AppState | None = None,
     bind_host: str | None = None,
+    instance: Instance | None = None,
 ) -> FastAPI:
     """Build the Glowfin FastAPI app, optionally with a pre-built :class:`AppState`.
 
@@ -96,8 +100,24 @@ def create_app(
     app.include_router(explore.router)
     app.include_router(settings.router)
 
+    if instance is not None:
+        _mount_shutdown(app, instance)
     _mount_frontend(app)
     return app
+
+
+def _mount_shutdown(app: FastAPI, instance: Instance) -> None:
+    """``glowfin stop``: only the user can read the id, so a web page can't send it. Outside
+    ``/api`` so that it still works after the API token was changed."""
+    from glowfin.background import ID_HEADER, STOP_PATH
+
+    async def shutdown(request: Request) -> Response:
+        if not instance.accepts(request.headers.get(ID_HEADER, "")):
+            raise HTTPException(status.HTTP_403_FORBIDDEN)
+        after = BackgroundTask(instance.close_app) if request.method == "POST" else None
+        return Response(status_code=204, background=after)
+
+    app.add_api_route(STOP_PATH, shutdown, methods=["GET", "POST"], include_in_schema=False)
 
 
 def _mount_frontend(app: FastAPI) -> None:
