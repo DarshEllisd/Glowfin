@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
-from glowfin.drift.changes import PREVIOUS_RELEASE, ChangeError, changes_since
+from glowfin.cli import app
+from glowfin.drift.changes import PREVIOUS_RELEASE, Change, ChangeError, changes_since
 from glowfin.drift.findings import DriftFinding
 from glowfin.drift.runner import needs_llm
 from glowfin.drift.statements import Statement
@@ -49,20 +52,68 @@ def _finding(**kwargs: object) -> DriftFinding:
     return DriftFinding(**values)  # type: ignore[arg-type]
 
 
-def test_changes_include_edits_new_files_and_removed_lines(repo: Path) -> None:
+def _head(root: Path) -> str:
+    done = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+def test_changes_include_edits_new_files_and_commits(repo: Path) -> None:
     change = changes_since(repo, "base")
     assert change.files == {"src/x.py", "docs/b.md"}
-    assert "def old_name():" in change.removed
-    assert "new_name" not in change.removed
+    assert change.commits == change.merges == set()  # nothing committed yet
+    _git(repo, "checkout", "-q", "-b", "topic")
+    _git(repo, "commit", "-qam", "rename")
+    own = _head(repo)
+    change = changes_since(repo, "base")
+    assert (change.commits, change.merges) == ({own}, set())
+    _git(repo, "checkout", "-q", "--detach", "base")
+    _git(repo, "merge", "-q", "--no-ff", "--no-edit", "topic")
+    change = changes_since(repo, "base")
+    assert (change.commits, change.merges) == (set(), {_head(repo)})  # the first-parent history
+
+
+def test_changes_include_files_with_spaces_in_their_name(repo: Path) -> None:
+    (repo / "docs" / "new page.md").write_text("New.\n")  # untracked
+    (repo / "src" / "my file.py").write_text("Z = 1\n")
+    _git(repo, "add", "src")
+    assert {"docs/new page.md", "src/my file.py"} <= changes_since(repo, "base").files
 
 
 def test_which_findings_the_change_caused(repo: Path) -> None:
     change = changes_since(repo, "base")
     assert change.caused(_finding(doc_file="docs/b.md"))
     assert change.caused(_finding(code_file="src/x.py", status="contradicted"))
-    assert change.caused(_finding(kind="reference", subject="old_name"))
-    assert not change.caused(_finding(kind="reference", subject="something_else"))
     assert not change.caused(_finding(code_file="src/y.py", status="contradicted"))
+
+
+def test_which_removed_names_the_change_caused() -> None:
+    change = Change(
+        files=frozenset({"src/x.py"}), commits=frozenset({"own"}), merges=frozenset({"merge"})
+    )
+
+    def caused(commit: str | None, file: str) -> bool:
+        before = [[file, 1, "def old_name():"]]
+        evidence = {"mention": "identifier", "commit": commit, "before": before}
+        return change.caused(_finding(kind="reference", subject="old_name()", evidence=evidence))
+
+    assert caused("own", "src/x.py")
+    assert caused("own", "src/moved.py")  # the change moved the file, then deleted it
+    assert caused(None, "src/x.py")  # not committed yet
+    assert caused("merge", "src/x.py")
+    assert not caused("merge", "src/y.py")  # the base branch removed it
+    assert not caused("earlier", "src/x.py")  # before the change, which edits the file too
+
+
+def test_a_link_or_glob_is_judged_by_its_target(repo: Path) -> None:
+    change = changes_since(repo, "base")
+    link = {"mention": "link", "target": "docs/gone.md", "commit": None}
+    glob = {"mention": "glob", "target": "lib/**"}
+    assert not change.caused(_finding(kind="reference", subject="gone.md", evidence=link))
+    assert not change.caused(_finding(kind="reference", subject="lib/**", evidence=glob))
+    link["target"] = "src/x.py"
+    assert change.caused(_finding(kind="reference", subject="../src/x.py", evidence=link))
 
 
 def test_unknown_ref_is_a_clear_error(repo: Path) -> None:
@@ -77,11 +128,143 @@ def test_previous_release_is_the_tag_before_head(repo: Path) -> None:
     _git(repo, "tag", "v1.0.0")
     # Released at HEAD: compared with the release before it (base), not with itself.
     change = changes_since(repo, PREVIOUS_RELEASE)
-    assert "src/x.py" in change.files and "def old_name():" in change.removed
+    assert "src/x.py" in change.files and change.commits == {_head(repo)}
     (repo / "src" / "y.py").write_text("Y = 2\n")
     _git(repo, "commit", "-qam", "after the release")
     # Not tagged yet: compared with the last release.
     assert changes_since(repo, PREVIOUS_RELEASE).files == {"src/y.py", "docs/b.md"}
+
+
+# --- the whole check, on small repositories ---------------------------------------------------
+
+
+def _commit(root: Path, message: str, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", message)
+
+
+def _reported(root: Path, since: str | None) -> list[str]:
+    """What ``glowfin drift --ci`` says the docs name that is gone (and its exit code agrees)."""
+    args = ["drift", str(root), "--no-llm", "--ci", "--fail-on", "medium", "--format", "json"]
+    result = CliRunner().invoke(app, args + (["--changed-since", since] if since else []))
+    subjects = [f["subject"] for f in json.loads(result.stdout)["findings"]]
+    assert result.exit_code == (1 if subjects else 0), result.output
+    return subjects
+
+
+SETTINGS = {"settings.py": "def load_settings(path):\n    return path\n"}
+RENAMED = {"settings.py": "def read_settings(path):\n    return path\n"}
+JOBS = {"pyproject.toml": '[project]\nname = "jobs"\n[project.scripts]\njobs = "jobs.cli:app"\n'}
+CLI = 'import typer\n\napp = typer.Typer()\n\n\n@app.command("{0}")\ndef {0}() -> None:\n    pass\n'
+GO = 'package main\n\nimport "flag"\n\nvar skip = flag.Bool("{}", false, "")\n'
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """An empty repository on the branch ``main``."""
+    root = tmp_path / "project"
+    root.mkdir()
+    _git(root, "init", "-q", ".")
+    _git(root, "checkout", "-q", "-b", "main")
+    return root
+
+
+@pytest.mark.parametrize(
+    ("doc", "subject", "before", "after"),
+    [
+        ("Call `load_settings()` first.", "load_settings()", SETTINGS, RENAMED),
+        ("Call `settings.load_settings()` first.", "settings.load_settings()", SETTINGS, RENAMED),
+        (
+            "```bash\njobs serve\n```",
+            "jobs serve",
+            JOBS | {"jobs/cli.py": CLI.format("serve")},
+            {"jobs/cli.py": CLI.format("launch")},
+        ),
+        (
+            "```bash\nmake fmtall\n```",
+            "make fmtall",
+            {"Makefile": "fmtall:\n\tgofmt -w .\n"},
+            {"Makefile": "format:\n\tgofmt -w .\n"},
+        ),
+        (
+            "```bash\nnpm run bundleall\n```",
+            "npm run bundleall",
+            {"package.json": '{"scripts": {"bundleall": "vite build"}}\n'},
+            {"package.json": '{"scripts": {"package": "vite build"}}\n'},
+        ),
+        (
+            "Run `jobs --skip-tests` to go faster.",
+            "--skip-tests",
+            {"cmd/jobs/main.go": GO.format("skip-tests")},
+            {"cmd/jobs/main.go": GO.format("no-checks")},
+        ),
+    ],
+    ids=["function", "qualified", "command", "make", "npm", "go-flag"],
+)
+def test_a_pull_request_that_removes_a_documented_name_is_reported(
+    project: Path, doc: str, subject: str, before: dict[str, str], after: dict[str, str]
+) -> None:
+    _commit(project, "one", {"README.md": f"# Project\n\n{doc}\n", **before})
+    _commit(project, "two", after)
+    assert _reported(project, None) == [subject]
+    assert _reported(project, "HEAD^") == [subject]
+
+
+def test_a_name_removed_before_the_pull_request_is_not_reported(project: Path) -> None:
+    _commit(project, "one", {"README.md": "Call `load_settings()` first.\n", **SETTINGS})
+    _commit(project, "two", RENAMED)
+    _commit(project, "three", {"settings.py": RENAMED["settings.py"] + "\n\nTIMEOUT = 30\n"})
+    assert _reported(project, None) == ["load_settings()"]
+    assert _reported(project, "HEAD^") == []
+
+
+@pytest.fixture
+def branches(project: Path) -> Path:
+    """``main`` and ``pr``, which start from a commit with a function and a file the docs name."""
+    doc = "Call `load_settings()` first. See `tools/old_script.py`.\n"
+    old = {"tools/old_script.py": "print(1)\n", "tools/other.py": "print(2)\n"}
+    _commit(project, "one", {"README.md": doc, **SETTINGS, **old})
+    _git(project, "branch", "pr")
+    return project
+
+
+def _remove_both(root: Path) -> None:
+    (root / "tools" / "old_script.py").unlink()
+    _commit(root, "rename the function, delete the script", RENAMED)
+
+
+def test_what_main_removed_is_not_blamed_on_a_pull_request_that_merged_main(
+    branches: Path,
+) -> None:
+    _remove_both(branches)
+    _git(branches, "checkout", "-q", "pr")
+    _commit(branches, "the pull request's own work", {"other.py": "X = 1\n"})
+    _git(branches, "merge", "-q", "--no-edit", "main")
+    # Seen from the branch, the merge commit removed both.
+    assert sorted(_reported(branches, None)) == ["load_settings()", "tools/old_script.py"]
+    assert _reported(branches, "main") == []
+
+
+def test_what_a_pull_request_removed_is_reported_from_its_merge_commit(branches: Path) -> None:
+    """GitHub Actions checks out a pull request as a merge commit into ``main``."""
+    _commit(branches, "main moves on", {"other.py": "X = 1\n"})
+    _git(branches, "checkout", "-q", "pr")
+    _remove_both(branches)
+    _git(branches, "checkout", "-q", "--detach", "main")
+    _git(branches, "merge", "-q", "--no-ff", "--no-edit", "pr")
+    assert sorted(_reported(branches, "main")) == ["load_settings()", "tools/old_script.py"]
+
+
+def test_a_name_whose_file_was_moved_and_then_deleted_is_reported(branches: Path) -> None:
+    _git(branches, "checkout", "-q", "pr")
+    _git(branches, "mv", "settings.py", "config.py")
+    _git(branches, "commit", "-qm", "move the file")
+    _git(branches, "rm", "-q", "config.py")
+    _git(branches, "commit", "-qm", "delete it")
+    assert _reported(branches, "main") == ["load_settings()"]
 
 
 @pytest.mark.parametrize(
