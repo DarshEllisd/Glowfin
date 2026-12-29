@@ -8,9 +8,9 @@ from typing import BinaryIO
 if sys.platform == "win32":
     import msvcrt
 
-    def try_lock(handle: BinaryIO) -> bool:
+    def try_lock(handle: BinaryIO, at: int = 0) -> bool:
         # Windows locks byte ranges (locking past the end of the file is allowed).
-        handle.seek(0)
+        handle.seek(at)
         try:
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError:
@@ -24,7 +24,7 @@ if sys.platform == "win32":
 else:
     import fcntl
 
-    def try_lock(handle: BinaryIO) -> bool:
+    def try_lock(handle: BinaryIO, at: int = 0) -> bool:  # noqa: ARG001 - it locks the whole file
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
