@@ -55,6 +55,18 @@ def _ref(table: SymbolTable, file: str, name: str) -> object:
     return next(r for r in table.refs if r.file == file and r.name == name)
 
 
+def test_lua_and_rake_calls_stay_in_their_language() -> None:
+    defs = [
+        DefRow("tool.py", "publish", "", "function", 1, 2, "p"),
+        DefRow("tasks.rb", "release", "", "function", 1, 2, "r"),
+    ]
+    lua = RefRow("init.lua", "l", "publish", "", 1)
+    rake = RefRow("build.rake", "k", "release", "", 1)
+    table = SymbolTable(defs, [lua, rake], [])
+    assert table.resolve(lua) is None
+    assert table.resolve(rake) == defs[1]
+
+
 def test_calls_resolve_through_imports_and_the_same_file(tmp_path: Path) -> None:
     table = _table(tmp_path)
     assert table.resolve(_ref(table, "pkg/service.py", "Store")).file == "pkg/store.py"  # type: ignore[arg-type,union-attr]

@@ -26,6 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from glowfin.languages import EXTENSION_LANGUAGES
 from glowfin.storage.paths import symbols_db_path
 
 _SCHEMA = """
@@ -886,26 +887,19 @@ def _segment_match(path: str, dotted: str) -> bool:
     return index == 0 or path[index - 1] == "/"
 
 
-# Source files whose code can call each other's definitions, by extension. A call in one family
-# never resolves to a definition in another (`text.replace(...)` in TypeScript is not a Python
-# function that happens to be called `replace`).
+# Languages whose code can call each other's definitions. Any other language is a family of its
+# own. A call in one family never resolves to a definition in another (`text.replace(...)` in
+# TypeScript is not a Python function that happens to be called `replace`).
+_SHARED_FAMILIES = {
+    **dict.fromkeys(("javascript", "typescript"), "js"),
+    **dict.fromkeys(("c", "cpp"), "c"),
+    **dict.fromkeys(("java", "kotlin"), "jvm"),
+    "bash": "shell",
+}
 _LANGUAGE_FAMILIES = {
-    **dict.fromkeys((".py", ".pyi", ".pyx", ".ipynb"), "python"),
-    **dict.fromkeys((".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"), "js"),
-    **dict.fromkeys((".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx"), "c"),
-    **dict.fromkeys((".java", ".kt", ".kts", ".scala"), "jvm"),
-    **dict.fromkeys((".sh", ".bash", ".zsh"), "shell"),
-    ".go": "go",
-    ".rs": "rust",
-    ".rb": "ruby",
-    ".php": "php",
-    ".cs": "csharp",
-    ".swift": "swift",
-    **dict.fromkeys((".ml", ".mli"), "ocaml"),
-    ".m": "objc",
-    ".sql": "sql",
-    ".dart": "dart",
-    ".sol": "solidity",
+    **{ext: _SHARED_FAMILIES.get(lang, lang) for ext, lang in EXTENSION_LANGUAGES.items()},
+    **dict.fromkeys((".pyx", ".ipynb"), "python"),
+    ".scala": "jvm",
 }
 
 

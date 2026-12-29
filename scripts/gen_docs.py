@@ -170,7 +170,8 @@ def mcp_tools() -> str:
 
 
 def languages() -> str:
-    from glowfin.ingestion.walker import DOC_EXTENSIONS, EXTENSION_LANGUAGES
+    from glowfin.ingestion.walker import DOC_EXTENSIONS
+    from glowfin.languages import EXTENSION_LANGUAGES
 
     names = {
         "python": "Python", "go": "Go", "javascript": "JavaScript", "typescript": "TypeScript",
